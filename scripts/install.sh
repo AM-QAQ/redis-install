@@ -1,123 +1,82 @@
 #!/usr/bin/env bash
-# Redis 原生一键安装（Linux / macOS）
-# Linux : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/redis-install/main/scripts/install.sh | sudo bash
-# macOS : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/redis-install/main/scripts/install.sh | bash
-# 可选环境变量: REDIS_PASSWORD（默认不设密码）  USE_MIRROR=0 关闭国内镜像加速（默认开启，使用清华 TUNA 镜像）
+# Redis 首次安装。不会替换系统镜像源或覆盖已有安装。
 main() {
   set -euo pipefail
-
-  REDIS_PASSWORD="${REDIS_PASSWORD:-}"
-  USE_MIRROR="${USE_MIRROR:-1}"
-
-  info() { printf '\033[1;32m[Redis]\033[0m %s\n' "$*"; }
-  die()  { printf '\033[1;31m[Redis] 错误:\033[0m %s\n' "$*" >&2; exit 1; }
-
-  install_linux() {
-    local sudo_cmd=""
-    if [ "$(id -u)" -ne 0 ]; then
-      command -v sudo >/dev/null 2>&1 || die "请使用 root 运行，或先安装 sudo"
-      sudo_cmd="sudo"
-    fi
-    # shellcheck disable=SC1091
-    . /etc/os-release
-    case "${ID:-} ${ID_LIKE:-}" in
-      *debian*|*ubuntu*)
-        if [ "$USE_MIRROR" = "1" ]; then
-          info "将 Ubuntu/Debian 软件源切换为清华 TUNA 镜像"
-          $sudo_cmd sed -i -E 's@(https?://)([a-zA-Z0-9.-]*\.)?(archive|security|ports)\.ubuntu\.com@\1mirrors.tuna.tsinghua.edu.cn@g; s@(https?://)deb\.debian\.org@\1mirrors.tuna.tsinghua.edu.cn@g; s@(https?://)security\.debian\.org@\1mirrors.tuna.tsinghua.edu.cn@g' /etc/apt/sources.list 2>/dev/null || true
-          $sudo_cmd find /etc/apt/sources.list.d -maxdepth 1 -type f \( -name '*.list' -o -name '*.sources' \) -exec sed -i -E 's@(https?://)([a-zA-Z0-9.-]*\.)?(archive|security|ports)\.ubuntu\.com@\1mirrors.tuna.tsinghua.edu.cn@g; s@(https?://)deb\.debian\.org@\1mirrors.tuna.tsinghua.edu.cn@g; s@(https?://)security\.debian\.org@\1mirrors.tuna.tsinghua.edu.cn@g' {} + 2>/dev/null || true
-        fi
-        info "安装 redis-server"
-        $sudo_cmd apt-get update
-        $sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server
-        if [ -n "$REDIS_PASSWORD" ]; then
-          info "设置访问密码"
-          $sudo_cmd sed -i -E "s/^[#[:space:]]*requirepass .*/requirepass $REDIS_PASSWORD/" /etc/redis/redis.conf
-          if ! grep -qE "^requirepass " /etc/redis/redis.conf; then
-            echo "requirepass $REDIS_PASSWORD" | $sudo_cmd tee -a /etc/redis/redis.conf >/dev/null
-          fi
-        fi
-        $sudo_cmd systemctl enable redis-server >/dev/null 2>&1 || true
-        $sudo_cmd systemctl restart redis-server
-        ;;
-      *rhel*|*fedora*|*centos*|*rocky*|*almalinux*)
-        info "安装 redis"
-        if command -v dnf >/dev/null 2>&1; then $sudo_cmd dnf install -y redis; else $sudo_cmd yum install -y redis; fi
-        if [ -n "$REDIS_PASSWORD" ] && [ -f /etc/redis/redis.conf ]; then
-          $sudo_cmd sed -i -E "s/^[#[:space:]]*requirepass .*/requirepass $REDIS_PASSWORD/" /etc/redis/redis.conf
-        fi
-        $sudo_cmd systemctl enable --now redis
-        ;;
-      *)
-        die "暂不支持的 Linux 发行版: ${ID:-unknown}（支持 Ubuntu / Debian / RHEL 系）"
-        ;;
-    esac
-  }
-
-  install_macos() {
-    [ "$(id -u)" -ne 0 ] || die "macOS 请不要用 sudo 运行本脚本"
-    if [ "$USE_MIRROR" = "1" ]; then
-      export HOMEBREW_API_DOMAIN="https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api"
-      export HOMEBREW_BOTTLE_DOMAIN="https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles"
-      export HOMEBREW_BREW_GIT_REMOTE="https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git"
-      export HOMEBREW_CORE_GIT_REMOTE="https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/homebrew-core.git"
-      export HOMEBREW_PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
-    fi
-    export HOMEBREW_NO_AUTO_UPDATE=1
-    export NONINTERACTIVE=1
-
-    if ! command -v brew >/dev/null 2>&1; then
-      info "安装 Homebrew"
-      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" </dev/null
-    fi
-    if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"
-    elif [ -x /usr/local/bin/brew ]; then eval "$(/usr/local/bin/brew shellenv)"; fi
-    command -v brew >/dev/null 2>&1 || die "Homebrew 安装失败"
-
-    info "安装 redis"
-    brew install redis
-    if [ -n "$REDIS_PASSWORD" ]; then
-      local conf
-      conf="$(brew --prefix)/etc/redis.conf"
-      info "设置访问密码"
-      sed -i '' -E "s/^[#[:space:]]*requirepass .*/requirepass $REDIS_PASSWORD/" "$conf"
-      if ! grep -qE "^requirepass " "$conf"; then echo "requirepass $REDIS_PASSWORD" >> "$conf"; fi
-    fi
-    brew services restart redis >/dev/null 2>&1 || brew services start redis
-    local prefix
-    prefix="$(brew --prefix)"
-    if ! grep -q 'brew shellenv' "$HOME/.zprofile" 2>/dev/null; then
-      printf 'eval "$(%s/bin/brew shellenv)"\n' "$prefix" >> "$HOME/.zprofile"
-    fi
+  die() { echo "[Redis] $*" >&2; exit 1; }
+  existing() { die "已有 Redis 程序、配置或数据，已停止。请先检查原来的安装。"; }
+  command -v redis-server >/dev/null 2>&1 && existing
+  for file in /etc/redis /var/lib/redis /etc/redis.conf /opt/homebrew/var/redis /usr/local/var/redis /opt/homebrew/etc/redis-server.conf /usr/local/etc/redis-server.conf; do
+    [ ! -e "$file" ] || existing
+  done
+  if (: > /dev/tcp/127.0.0.1/6379) 2>/dev/null; then
+    die "端口 6379 已被占用，请确认是否装过 Redis"
+  fi
+  password="${REDIS_PASSWORD:-}"
+  [[ "$password" =~ ^[a-zA-Z0-9_@%+=!.,:/-]*$ ]] || die "密码格式不支持"
+  set_password() {
+    [ -n "$password" ] || return 0
+    [ -f "$1" ] || die "找不到 Redis 配置文件"
+    printf '\nrequirepass %s\n' "$password" >> "$1"
   }
 
   case "$(uname -s)" in
-    Linux)  install_linux ;;
-    Darwin) install_macos ;;
-    *) die "不支持的系统: $(uname -s)（Windows 请使用 scripts/install.ps1）" ;;
+    Darwin)
+      [ "$(id -u)" -ne 0 ] || die "请在 Mac 终端直接运行，不要加 sudo"
+      if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"
+      elif [ -x /usr/local/bin/brew ]; then eval "$(/usr/local/bin/brew shellenv)"; fi
+      if ! command -v brew >/dev/null 2>&1; then
+        echo "正在安装 Homebrew，请按提示输入 Mac 登录密码并按回车。"
+        installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
+        /bin/bash -c "$installer" </dev/tty
+        if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"
+        else eval "$(/usr/local/bin/brew shellenv)"; fi
+      fi
+      prefix=$(brew --prefix)
+      if ! grep -q 'brew shellenv' "$HOME/.zprofile" 2>/dev/null; then
+        printf '\neval "$(%s/bin/brew shellenv)"\n' "$prefix" >> "$HOME/.zprofile"
+      fi
+      [ ! -d "$prefix/opt/redis" ] || existing
+      brew install redis
+      set_password "$prefix/etc/redis.conf"
+      brew services start redis
+      ;;
+    Linux)
+      [ "$(id -u)" -eq 0 ] || die "请按教程使用 sudo bash"
+      [ -d /run/systemd/system ] || die "需要 systemd 管理服务，请改用 Docker 安装"
+      . /etc/os-release
+      case "$ID" in
+        ubuntu|debian)
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y redis-server
+          set_password /etc/redis/redis.conf
+          unit=redis-server
+          ;;
+        rhel|rocky|almalinux|fedora|centos)
+          manager=dnf
+          command -v dnf >/dev/null 2>&1 || manager=yum
+          "$manager" install -y redis
+          if [ -f /etc/redis/redis.conf ]; then set_password /etc/redis/redis.conf
+          else set_password /etc/redis.conf; fi
+          unit=redis
+          ;;
+        *) die "当前发行版暂不支持，请改用 Docker 安装" ;;
+      esac
+      systemctl enable --now "$unit"
+      if [ -n "$password" ]; then systemctl restart "$unit"; fi
+      ;;
+    *) die "请按教程选择对应系统的命令" ;;
   esac
 
-  info "等待 Redis 启动..."
-  local _
-  for _ in $(seq 1 20); do
-    if [ -n "$REDIS_PASSWORD" ]; then
-      if grep -q PONG <<< "$(redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping 2>/dev/null || true)"; then break; fi
-    else
-      if grep -q PONG <<< "$(redis-cli ping 2>/dev/null || true)"; then break; fi
+  echo "正在验证连接..."
+  for ((i=0; i<30; i++)); do
+    if [ -n "$password" ]; then export REDISCLI_AUTH="$password"; fi
+    if answer=$(redis-cli ping 2>/dev/null) && [ "$answer" = PONG ]; then
+      echo "Redis 安装成功！已收到 PONG。"
+      return 0
     fi
-    sleep 1
+    sleep 2
   done
-  redis-server --version || true
-
-  cat <<EOF
-
-==================== Redis 安装完成 ====================
-  地址   : 127.0.0.1:6379
-  密码   : ${REDIS_PASSWORD:-（未设置）}
-
-  测试   : redis-cli ping        （返回 PONG 即正常）
-  进入   : redis-cli
-========================================================
-EOF
+  die "连接验证未通过。Mac 请运行 brew services list，Linux 请运行 systemctl status ${unit:-redis-server}。"
 }
 main "$@"

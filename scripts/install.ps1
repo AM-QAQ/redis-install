@@ -12,10 +12,21 @@
   if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Die '请以管理员身份打开 PowerShell 后再运行本脚本'
   }
-
   $redisHome = if ($env:REDIS_HOME) { $env:REDIS_HOME } else { 'C:\redis' }
+  if ((Get-Service -Name 'Redis*' -ErrorAction SilentlyContinue) -or
+      (Get-Command redis-server.exe -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $redisHome)) {
+    Die '检测到 Redis 服务或目录，已停止。请先检查原来的安装。'
+  }
+  if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 6379) {
+    Die '端口 6379 已被占用，请确认是否装过 Redis。'
+  }
+  $ProgressPreference = 'SilentlyContinue'
+  $tempDir = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $tempDir | Out-Null
+
   $password = if ($env:REDIS_PASSWORD) { $env:REDIS_PASSWORD } else { '' }
 
+  if ($password -and $password -notmatch '^[a-z0-9_@%+=!.,:/-]+\z') { Die '密码格式不支持' }
   $version = $env:REDIS_VERSION
   if (-not $version) {
     try {
@@ -24,7 +35,7 @@
     } catch { $version = '8.12.2' }
   }
 
-  $zip = Join-Path $env:TEMP "Redis-$version-Windows-x64-msys2-with-Service.zip"
+  $zip = Join-Path $tempDir "Redis-$version-Windows-x64-msys2-with-Service.zip"
   if ($env:REDIS_DOWNLOAD_URL) {
     $urls = @($env:REDIS_DOWNLOAD_URL)
   } else {
@@ -45,25 +56,16 @@
   }
   if (-not $downloaded) { Die '安装包下载失败' }
 
-  if (Get-Service -Name 'Redis' -ErrorAction SilentlyContinue) {
-    Info '检测到已有 Redis 服务，先停止并移除'
-    Stop-Service -Name 'Redis' -Force -ErrorAction SilentlyContinue
-    if (Test-Path (Join-Path $redisHome 'RedisService.exe')) {
-      & (Join-Path $redisHome 'RedisService.exe') uninstall | Out-Null
-    }
-    Start-Sleep -Seconds 2
-  }
-
   Info "解压到 $redisHome"
-  $stage = Join-Path $env:TEMP 'redis-extract'
-  if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+  $stage = Join-Path $tempDir 'files'
   Expand-Archive -Path $zip -DestinationPath $stage -Force
   $inner = $stage
   if (-not (Test-Path (Join-Path $stage 'redis-server.exe'))) {
     $d = Get-ChildItem $stage -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'redis-server.exe') } | Select-Object -First 1
     if ($d) { $inner = $d.FullName }
   }
-  if (-not (Test-Path $redisHome)) { New-Item -ItemType Directory -Path $redisHome | Out-Null }
+  if (-not (Test-Path (Join-Path $inner 'RedisService.exe'))) { Die '安装包缺少 RedisService.exe' }
+  New-Item -ItemType Directory -Path $redisHome | Out-Null
   Copy-Item -Path (Join-Path $inner '*') -Destination $redisHome -Recurse -Force
   New-Item -ItemType Directory -Force -Path (Join-Path $redisHome 'data') | Out-Null
 
@@ -82,6 +84,7 @@
     $svcArgs = @('install', '--start-mode', 'auto', '--dir', (Join-Path $redisHome 'data'))
     if (Test-Path (Join-Path $redisHome 'redis.conf')) { $svcArgs += @('-c', (Join-Path $redisHome 'redis.conf')) }
     & (Join-Path $redisHome 'RedisService.exe') @svcArgs
+    if ($LASTEXITCODE) { Die "注册 Redis 服务失败" }
   } finally { Pop-Location }
   if ((Get-Service -Name 'Redis' -ErrorAction SilentlyContinue) -and ((Get-Service -Name 'Redis').Status -ne 'Running')) {
     Start-Service -Name 'Redis'
@@ -90,11 +93,13 @@
   $cli = Join-Path $redisHome 'redis-cli.exe'
   $ok = $false
   for ($i = 0; $i -lt 20; $i++) {
+    $ErrorActionPreference = 'Continue'
     if ($password) { $pong = & $cli -a $password --no-auth-warning ping 2>$null } else { $pong = & $cli ping 2>$null }
-    if ("$pong".Trim() -eq 'PONG') { $ok = $true; break }
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -eq 0 -and "$pong".Trim() -eq 'PONG') { $ok = $true; break }
     Start-Sleep -Seconds 1
   }
-  if (-not $ok) { Die 'Redis 未能启动，请检查服务: sc query Redis' }
+  if (-not $ok) { Die 'Redis 未能启动，请运行 Get-Service Redis 检查服务' }
 
   $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   if (($machinePath -split ';') -notcontains $redisHome) {
@@ -102,14 +107,8 @@
     Info "已将 $redisHome 加入系统 PATH（新开的终端生效）"
   }
 
-  & (Join-Path $redisHome 'redis-server.exe') --version
-  Write-Host ''
-  Write-Host '==================== Redis 安装完成 ===================='
-  Write-Host "  安装目录 : $redisHome"
-  Write-Host '  地址     : 127.0.0.1:6379'
-  if ($password) { Write-Host "  密码     : $password" } else { Write-Host '  密码     : （未设置）' }
-  Write-Host '  服务     : Redis（开机自动启动）'
-  Write-Host ''
-  Write-Host '  测试     : redis-cli ping   （返回 PONG 即正常，请新开一个终端）'
-  Write-Host '========================================================'
+  Write-Host 'Redis 安装成功！已收到 PONG。'
+  if ((Split-Path -Parent $tempDir) -eq $env:TEMP.TrimEnd('\') -and (Split-Path -Leaf $tempDir) -match '^[a-f0-9]{32}$') {
+    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
