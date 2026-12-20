@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Redis 原生一键安装（Linux / macOS）
-# Linux : curl -fsSL https://raw.githubusercontent.com/<owner>/redis-install/main/scripts/install.sh | sudo bash
-# macOS : curl -fsSL https://raw.githubusercontent.com/<owner>/redis-install/main/scripts/install.sh | bash
+# Linux : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/redis-install/main/scripts/install.sh | sudo bash
+# macOS : curl -fsSL https://raw.githubusercontent.com/AM-QAQ/redis-install/main/scripts/install.sh | bash
 # 可选环境变量: REDIS_PASSWORD（默认不设密码）  USE_MIRROR=0 关闭国内镜像加速（默认开启，使用清华 TUNA 镜像）
 main() {
   set -euo pipefail
