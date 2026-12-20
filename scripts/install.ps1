@@ -1,5 +1,5 @@
 # Redis 原生一键安装（Windows，使用社区维护的 Windows 移植版 redis-windows，与 Redis 官方版本同步）
-# 远程执行（以管理员身份打开 PowerShell）: irm https://raw.githubusercontent.com/<owner>/redis-install/main/scripts/install.ps1 | iex
+# 远程执行（以管理员身份打开 PowerShell）: irm https://raw.githubusercontent.com/AM-QAQ/redis-install/main/scripts/install.ps1 | iex
 # 可选环境变量: $env:REDIS_VERSION（默认自动获取最新版）  $env:REDIS_DOWNLOAD_URL  $env:REDIS_HOME（默认 C:\redis）  $env:REDIS_PASSWORD（默认不设密码）
 & {
   $ErrorActionPreference = 'Stop'
