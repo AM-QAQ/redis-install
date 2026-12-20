@@ -1,0 +1,144 @@
+name: 同步 Redis 官方安装包
+
+on:
+  schedule:
+    # 每周一 02:00 UTC = 北京时间 10:00
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使该版本的 Release 已存在，也重新下载并覆盖上传'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-redis-packages
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FORCE: ${{ inputs.force || false }}
+    steps:
+      - name: 检查官方下载地址是否可用
+        run: |
+          set -euo pipefail
+          check() {
+            local url="$1" code
+            code="$(curl -sIL -o /dev/null -w '%{http_code}' --retry 3 --max-time 60 "$url")"
+            if [ "$code" != "200" ]; then
+              echo "::error::地址不可用 ($code): $url"
+              exit 1
+            fi
+            echo "OK  $code  $url"
+          }
+          check 'https://download.redis.io/releases/'
+          check 'https://github.com/redis-windows/redis-windows/releases/latest'
+
+      - name: 识别最新版本号
+        id: ver
+        run: |
+          set -euo pipefail
+          # Redis 官方源码包：从官方目录列表中找出最新的 redis-x.y.z.tar.gz
+          version="$(curl -fsSL --retry 3 https://download.redis.io/releases/ \
+            | grep -oE 'redis-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz' \
+            | sed -E 's/redis-(.*)\.tar\.gz/\1/' \
+            | sort -Vu | tail -n1)"
+          if [ -z "$version" ]; then
+            echo "::error::未能在官方目录中找到 redis-*.tar.gz"
+            exit 1
+          fi
+          # Windows 移植版（redis-windows）：找到与官方版本一致、且包含 with-Service 包的最新版本
+          win_version=""
+          for v in $(printf '%s\n' "$version" $(curl -fsSL --retry 3 https://download.redis.io/releases/ \
+              | grep -oE 'redis-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz' | sed -E 's/redis-(.*)\.tar\.gz/\1/' | sort -Vu | tail -n 8 | sort -Vr)); do
+            url="https://github.com/redis-windows/redis-windows/releases/download/${v}/Redis-${v}-Windows-x64-msys2-with-Service.zip"
+            if [ "$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 60 "$url")" = "200" ]; then
+              win_version="$v"; break
+            fi
+          done
+          if [ -z "$win_version" ]; then
+            echo "::error::未找到可用的 redis-windows 安装包"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "win_version=$win_version" >> "$GITHUB_OUTPUT"
+          echo "tag=redis-$version" >> "$GITHUB_OUTPUT"
+          echo "Redis $version  Windows $win_version"
+
+      - name: 若该版本已同步则跳过
+        id: gate
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$FORCE" = "true" ]; then
+              echo "Release $TAG 已存在，force=true，将覆盖已有文件"
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TAG 已存在，本次跳过"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载官方安装包
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          WIN_VERSION: ${{ steps.ver.outputs.win_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          dl() { curl -fL --retry 3 --retry-delay 5 -o "dist/$2" "$1"; }
+          dl "https://download.redis.io/releases/redis-${VERSION}.tar.gz" "redis-${VERSION}.tar.gz"
+          dl "https://github.com/redis-windows/redis-windows/releases/download/${WIN_VERSION}/Redis-${WIN_VERSION}-Windows-x64-msys2-with-Service.zip" "redis-windows-x86_64.zip"
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: 发布到 GitHub Releases
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          WIN_VERSION: ${{ steps.ver.outputs.win_version }}
+          EXISTS: ${{ steps.gate.outputs.exists }}
+        run: |
+          set -euo pipefail
+          notes="release-notes.md"
+          {
+            echo "## Redis 安装包镜像"
+            echo
+            echo "- Redis 官方源码包：**${VERSION}**（Linux / macOS 编译安装用）"
+            echo "- Windows 移植版 redis-windows：**${WIN_VERSION}**"
+            echo "- 同步时间：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')（北京时间）"
+            echo
+            echo "| 系统 | 安装包 | 文件 |"
+            echo "| --- | --- | --- |"
+            echo "| Windows | x86_64（含 RedisService 服务） | redis-windows-x86_64.zip |"
+            echo "| Linux / macOS | 官方源码包 | redis-${VERSION}.tar.gz |"
+            echo
+            echo "源码包来自 Redis 官方 download.redis.io，Windows 包来自 redis-windows 项目（由官方源码编译），SHA-256 校验值见 **SHA256SUMS.txt**。"
+            echo "安装步骤请阅读仓库 README。"
+          } > "$notes"
+
+          if [ "$EXISTS" = "true" ]; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes" --latest
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "Redis $VERSION" \
+              --notes-file "$notes" --latest
+          fi
